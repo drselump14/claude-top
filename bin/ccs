@@ -168,18 +168,53 @@ def _kitty_bin():
                      "/Applications/kitty.app/Contents/MacOS/kitty") if os.path.exists(p)), "kitty"))
 
 
+def _os_window_id(sock, wid):
+    """macOS window number of the kitty OS window holding pane `wid`, or None."""
+    r = subprocess.run([_kitty_bin(), "@", "--to", sock, "ls"], capture_output=True, text=True)
+    try:
+        for osw in json.loads(r.stdout):
+            if any(w.get("id") == int(wid) for t in osw.get("tabs", []) for w in t.get("windows", [])):
+                return osw.get("platform_window_id")
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
+def _raise_kitty(sock, wid):
+    """Bring the kitty instance owning `sock` to front.
+
+    Several kitty processes run (main terminal + claude-top popups), so
+    `open -b <bundle>` may raise the wrong one. Prefer yabai on the exact OS
+    window (also switches space/display), then the exact process by pid.
+    """
+    if sock and wid:
+        pwid = _os_window_id(sock, wid)
+        yabai = shutil.which("yabai") or "/opt/homebrew/bin/yabai"
+        if pwid and os.path.exists(yabai) and subprocess.run(
+                [yabai, "-m", "window", "--focus", str(pwid)], capture_output=True).returncode == 0:
+            return
+    # kitty appends "-<pid>" to listen_on unless {kitty_pid} is used
+    pid = (sock or "").rsplit("-", 1)[-1]
+    if pid.isdigit():
+        r = subprocess.run(["osascript", "-e", 'tell application "System Events" to set frontmost of '
+                            f'(first process whose unix id is {pid}) to true'], capture_output=True)
+        if r.returncode == 0:
+            return
+    subprocess.run(["open", "-b", KITTY_BUNDLE])
+
+
 def focus(prefix):
     raw = json.loads(find(prefix).read_text())
     wid, sock = raw.get("kitty_window_id"), raw.get("kitty_listen_on")
     if wid and sock:
         r = subprocess.run([_kitty_bin(), "@", "--to", sock, "focus-window", "--match", f"id:{wid}"],
                            capture_output=True, text=True)
+        _raise_kitty(sock, wid)
         if r.returncode != 0:
-            subprocess.run(["open", "-b", KITTY_BUNDLE])
             raise SystemExit(f"ccs: focus failed: {r.stderr.strip() or 'kitty pane gone?'}")
-    subprocess.run(["open", "-b", KITTY_BUNDLE])
-    if not (wid and sock):
-        raise SystemExit("ccs: session not running in kitty; raised kitty only")
+        return
+    _raise_kitty(sock, None)
+    raise SystemExit("ccs: session not running in kitty; raised kitty only")
 
 
 def forget(prefix):
