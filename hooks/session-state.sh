@@ -97,4 +97,7 @@ jq -n \
       $s + {subagents: ([($s.subagents // 1) - 1, 0] | max)}
     else $s end
 ' >"$tmp" 2>/dev/null && mv "$tmp" "$file" || rm -f "$tmp"
+# Nudge the sketchybar claude-top widget (no-op when sketchybar isn't running).
+sb=$(command -v sketchybar || echo /opt/homebrew/bin/sketchybar)
+[[ -x $sb ]] && ("$sb" --trigger claude_sessions >/dev/null 2>&1 &)
 exit 0
