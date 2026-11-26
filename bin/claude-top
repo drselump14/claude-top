@@ -4,8 +4,11 @@
 All data and actions come from the `ccs` backend:
   ccs list --json [--all]   ccs focus <id>   ccs forget <id>
 
+Usage: claude-top [--once]
+  --once             quit after focusing a session (picker mode)
+
 Keys / mouse:
-  click, enter       focus the session's kitty pane
+  click, enter       focus the session's kitty pane (and quit with --once)
   wheel, j/k, ↑/↓    move          g/G  top/bottom
   a                  show/hide dead sessions
   x                  forget selected
@@ -16,6 +19,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -24,6 +28,7 @@ SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 ICON = {"waiting": "◆", "done": "✔", "error": "✖", "idle": "·", "dead": "☠"}
 LABEL = {"waiting": "WAITING"}
 CCS = shutil.which("ccs") or str(Path(__file__).resolve().with_name("ccs"))
+ONCE = "--once" in sys.argv[1:]
 
 
 # ---------------------------------------------------------------- backend calls
@@ -85,7 +90,7 @@ def put(win, y, x, text, attr=0):
         pass
 
 
-COLS = [("", 2), ("STATE", 8), ("PROJECT", 20), ("PROF", 4), ("ACCT", 4), ("TURN", 7),
+COLS = [("", 2), ("STATE", 8), ("NAME", 22), ("PROJECT", 16), ("PROF", 4), ("ACCT", 4), ("TURN", 7),
         ("TODO", 5), ("CTX", 5), ("ACTIVITY", 0)]
 LIST_Y = 3  # first data row
 
@@ -121,7 +126,7 @@ def draw(scr, rows, sel, colors, tick, show_dead, msg, fetched_at):
         act = s.get("activity") or ""
         if st == "working" and s.get("subagents"):
             act = f"[{s['subagents']} agent{'s' if s['subagents'] > 1 else ''}] {act}"
-        fields = [icon, LABEL.get(st, st), s["project"], s["profile"], s.get("account_short", "?"), fmt_dur(turn),
+        fields = [icon, LABEL.get(st, st), s.get("name") or "-", s["project"], s["profile"], s.get("account_short", "?"), fmt_dur(turn),
                   todo, fmt_tok(s.get("ctx_tokens")), act]
         base = curses.A_REVERSE if i == sel else 0
         if i == sel:
@@ -180,10 +185,11 @@ def main(scr):
 
     def act(verb):
         if not rows:
-            return
+            return False
         code, _, err = ccs(verb, rows[sel]["id"])
         if code != 0:
             flash(err or f"ccs {verb} failed")
+        return code == 0
 
     while True:
         if time.time() - fetched_at >= REFRESH:
@@ -211,7 +217,8 @@ def main(scr):
                 sel = min(sel + 1, max(0, len(rows) - 1))
             elif bstate & clicks and LIST_Y <= my < LIST_Y + list_h and top + my - LIST_Y < len(rows):
                 sel = top + my - LIST_Y
-                act("focus")
+                if act("focus") and ONCE:
+                    return
         elif k in (ord("j"), curses.KEY_DOWN):
             sel = min(sel + 1, max(0, len(rows) - 1))
         elif k in (ord("k"), curses.KEY_UP):
@@ -226,7 +233,8 @@ def main(scr):
             act("forget")
             fetched_at = 0
         elif k in (10, 13, curses.KEY_ENTER):
-            act("focus")
+            if act("focus") and ONCE:
+                return
 
 
 if __name__ == "__main__":

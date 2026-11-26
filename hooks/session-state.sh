@@ -35,6 +35,8 @@ jq -n \
   --arg pid "${pid:-0}" \
   --arg kwin "${KITTY_WINDOW_ID:-}" \
   --arg klisten "${KITTY_LISTEN_ON:-}" \
+  --arg tmux "${TMUX:-}" \
+  --arg tpane "${TMUX_PANE:-}" \
   --arg cfg "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" '
   def clip(n): tostring | gsub("[\\n\\t ]+"; " ") | if length > n then .[0:n-1] + "…" else . end;
   def activity:
@@ -58,6 +60,8 @@ jq -n \
       pid: ($pid | tonumber),
       kitty_window_id: $kwin,
       kitty_listen_on: $klisten,
+      tmux: $tmux,
+      tmux_pane: $tpane,
       config_dir: $cfg,
       updated: $ts,
       started: ($prev.started // $ts)

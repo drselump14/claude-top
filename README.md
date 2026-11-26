@@ -66,6 +66,7 @@ Sessions appear after their next hook event (send a message in an already-runnin
 
 ```sh
 claude-top                # live TUI
+claude-top --once         # picker: quit after focusing a session
 ccs list                  # plain table
 ccs list --json [--all]   # data for your own frontend (--all includes dead sessions)
 ccs focus <id-prefix>     # jump to a session's kitty pane

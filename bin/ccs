@@ -6,19 +6,25 @@ Reads per-session state written by ~/.claude/hooks/session-state.sh.
 
 Usage:
   ccs list [--json] [--all]     sessions, sorted waiting > working > error > done > idle
-  ccs focus <id>                focus the session's kitty pane and raise kitty
+  ccs focus <id>                focus the session's kitty pane and raise kitty;
+                                tmux-hosted sessions: the attached pane, or reattach
+                                in a new kitty window when detached
+  ccs kill <id>                 SIGTERM the session's process, then forget it
   ccs forget <id>               delete a session's state file
   ccs alfred [query]            Alfred Script Filter JSON
   <id> may be any unique prefix of the session id.
 
 JSON session fields:
-  id, project, cwd, profile, account, account_short, org, state, activity, prompt, todo_done, todo_total,
+  id, name, project, cwd, profile, account, account_short, org, state, activity, prompt, todo_done, todo_total,
   todo_current, tools, subagents, ctx_tokens, turn_start, turn_end, turn_secs,
   updated, updated_ago, pid, alive, kitty_window_id, kitty_listen_on, transcript_path
 """
+import glob
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -104,6 +110,43 @@ def _profile(cfg):
     return {"claude-work": "cwk", "claude-personal": "cpr", "claude": "main"}.get(name, name or "?")
 
 
+_session_idx_cache = {}  # sessions-index.json path -> (mtime, {sessionId: entry})
+
+
+def _session_entries(idx_path):
+    try:
+        mtime = idx_path.stat().st_mtime
+    except OSError:
+        return {}
+    hit = _session_idx_cache.get(idx_path)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    try:
+        data = json.loads(idx_path.read_text())
+    except (OSError, ValueError):
+        data = {}
+    by_id = {e["sessionId"]: e for e in data.get("entries", []) if e.get("sessionId")}
+    _session_idx_cache[idx_path] = (mtime, by_id)
+    return by_id
+
+
+def _session_name(cfg, cwd, sid):
+    """Claude's title for this session: per-session custom-title.json, else the
+    sessions-index.json summary (older projects), under ~/.claude/projects/<slug>/."""
+    if not cwd or not sid:
+        return None
+    cfg = Path(cfg or Path.home() / ".claude")
+    proj = cfg / "projects" / re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    try:
+        title = json.loads((proj / sid / "custom-title.json").read_text()).get("customTitle")
+        if title:
+            return title
+    except (OSError, ValueError):
+        pass
+    entry = _session_entries(proj / "sessions-index.json").get(sid)
+    return entry and (entry.get("summary") or entry.get("firstPrompt"))
+
+
 def _normalize(raw, path, now):
     alive = _alive(raw.get("pid"))
     state = raw.get("state", "idle") if alive else "dead"
@@ -111,6 +154,7 @@ def _normalize(raw, path, now):
     email, org = _account(raw.get("config_dir"))
     return {
         "id": raw.get("session_id", path.stem),
+        "name": _session_name(raw.get("config_dir"), raw.get("cwd", ""), raw.get("session_id", path.stem)),
         "project": Path(raw.get("cwd", "")).name or "?",
         "cwd": raw.get("cwd", ""),
         "profile": _profile(raw.get("config_dir")),
@@ -203,8 +247,104 @@ def _raise_kitty(sock, wid):
     subprocess.run(["open", "-b", KITTY_BUNDLE])
 
 
+def _proc_env(pid, keys):
+    """Selected env vars of a running process (own processes only, via ps eww)."""
+    if not pid:
+        return {}
+    r = subprocess.run(["ps", "eww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+    out = {}
+    for tok in r.stdout.split():
+        k, sep, v = tok.partition("=")
+        if sep and k in keys:
+            out[k] = v
+    return out
+
+
+def _tmux_bin():
+    return shutil.which("tmux") or next(
+        (p for p in ("/opt/homebrew/bin/tmux", "/usr/local/bin/tmux") if os.path.exists(p)), "tmux")
+
+
+def _tmux_target(raw):
+    """(socket, pane) if the session's claude runs inside tmux, else None."""
+    tm, pane = raw.get("tmux"), raw.get("tmux_pane")
+    if not tm:
+        env = _proc_env(raw.get("pid"), {"TMUX", "TMUX_PANE"})
+        tm, pane = env.get("TMUX"), env.get("TMUX_PANE")
+    if not tm or not pane:
+        return None
+    return tm.split(",")[0], pane
+
+
+def _kitty_socks(preferred):
+    """Live kitty remote-control sockets, `preferred` first."""
+    cands = [preferred] if preferred else []
+    cands += [f"unix:{p}" for p in sorted(glob.glob("/tmp/mykitty-*"))]
+    seen, out = set(), []
+    for s in cands:
+        path = s[5:] if s.startswith("unix:") else s
+        if s not in seen and os.path.exists(path):
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _kitty_window_with_pid(socks, pids):
+    """(sock, window id) of the kitty pane whose foreground process is in `pids`."""
+    for sock in socks:
+        r = subprocess.run([_kitty_bin(), "@", "--to", sock, "ls"], capture_output=True, text=True)
+        try:
+            for osw in json.loads(r.stdout):
+                for t in osw.get("tabs", []):
+                    for w in t.get("windows", []):
+                        fg = {p.get("pid") for p in w.get("foreground_processes", [])} | {w.get("pid")}
+                        if fg & pids:
+                            return sock, w["id"]
+        except (ValueError, TypeError, KeyError):
+            continue
+    return None
+
+
+def _focus_tmux(raw, tsock, pane):
+    """Focus a tmux-hosted session: the kitty pane attached to its tmux session,
+    or a new kitty OS window attaching to it (like `tui <name>` does)."""
+    tmux = [_tmux_bin(), "-S", tsock]
+    r = subprocess.run(tmux + ["display", "-p", "-t", pane, "#{session_name}"], capture_output=True, text=True)
+    sess = r.stdout.strip()
+    if r.returncode != 0 or not sess:
+        return False
+    subprocess.run(tmux + ["select-window", "-t", pane], capture_output=True)
+    subprocess.run(tmux + ["select-pane", "-t", pane], capture_output=True)
+    r = subprocess.run(tmux + ["list-clients", "-t", sess, "-F", "#{client_pid}"], capture_output=True, text=True)
+    clients = {int(x) for x in r.stdout.split() if x.isdigit()}
+    socks = _kitty_socks(raw.get("kitty_listen_on"))
+    hit = clients and _kitty_window_with_pid(socks, clients)
+    if hit:
+        sock, wid = hit
+        subprocess.run([_kitty_bin(), "@", "--to", sock, "focus-window", "--match", f"id:{wid}"],
+                       capture_output=True)
+        _raise_kitty(sock, wid)
+        return True
+    if not socks:
+        raise SystemExit("ccs: tmux session detached and no kitty remote-control socket found")
+    # detached: reattach in a new kitty OS window titled like `tui` does, so `tui <sess>` finds it too
+    sock = socks[0]
+    r = subprocess.run([_kitty_bin(), "@", "--to", sock, "launch", "--type=os-window",
+                        f"--os-window-title={sess}", f"--title={sess}", "--cwd", raw.get("cwd") or str(Path.home()),
+                        *tmux, "attach-session", "-t", sess], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"ccs: could not open kitty window for tmux session '{sess}': {r.stderr.strip()}")
+    wid = r.stdout.strip()
+    time.sleep(0.3)  # let the OS window map before yabai/osascript raise it
+    _raise_kitty(sock, wid if wid.isdigit() else None)
+    return True
+
+
 def focus(prefix):
     raw = json.loads(find(prefix).read_text())
+    target = _tmux_target(raw)
+    if target and _focus_tmux(raw, *target):
+        return
     wid, sock = raw.get("kitty_window_id"), raw.get("kitty_listen_on")
     if wid and sock:
         r = subprocess.run([_kitty_bin(), "@", "--to", sock, "focus-window", "--match", f"id:{wid}"],
@@ -215,6 +355,18 @@ def focus(prefix):
         return
     _raise_kitty(sock, None)
     raise SystemExit("ccs: session not running in kitty; raised kitty only")
+
+
+def kill(prefix):
+    path = find(prefix)
+    raw = json.loads(path.read_text())
+    pid = raw.get("pid")
+    if pid and _alive(pid):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    path.unlink()
 
 
 def forget(prefix):
@@ -287,15 +439,16 @@ def alfred(query):
     q = (query or "").lower().strip()
     items = []
     for s in sessions():
-        hay = " ".join([s["project"], s["state"], s["profile"], s["account"], s["org"],
+        hay = " ".join([s["project"], s["name"] or "", s["state"], s["profile"], s["account"], s["org"],
                         s["activity"], s["prompt"]]).lower()
         if q and not all(w in hay for w in q.split()):
             continue
+        title_name = s["name"] or s["project"]
         items.append({
             "uid": s["id"],
-            "title": f"{s['project']}  ({s['profile']})  {progress(s)}",
+            "title": f"{title_name}  ({s['profile']})  {progress(s)}",
             "icon": {"path": state_icon(s["state"])},
-            "subtitle": f"👤 {s['account_short']}  ·  {s['activity'] or s['prompt'] or s['cwd']}",
+            "subtitle": f"👤 {s['account_short']}  ·  {s['project']}  ·  {s['activity'] or s['prompt'] or s['cwd']}",
             "arg": s["id"],
             "autocomplete": s["project"],
             "match": hay,
@@ -303,6 +456,7 @@ def alfred(query):
             "mods": {
                 "cmd": {"subtitle": f"prompt: {s['prompt'] or '-'}", "arg": s["id"]},
                 "alt": {"subtitle": f"forget this session ({s['id'][:8]})", "arg": f"forget:{s['id']}"},
+                "ctrl": {"subtitle": f"kill this session ({s['id'][:8]})", "arg": f"kill:{s['id']}"},
             },
         })
     if not items:
@@ -319,11 +473,11 @@ def print_table(rows):
     if not rows:
         print("no sessions")
         return
-    fmt = "{:<2} {:<8} {:<22} {:<5} {:<4} {:>7} {:>5} {:>6} {:>5}  {}"
-    print(fmt.format("", "STATE", "PROJECT", "PROF", "ACCT", "TURN", "TOOLS", "TODO", "CTX", "ACTIVITY"))
+    fmt = "{:<2} {:<8} {:<22} {:<18} {:<5} {:<4} {:>7} {:>5} {:>6} {:>5}  {}"
+    print(fmt.format("", "STATE", "NAME", "PROJECT", "PROF", "ACCT", "TURN", "TOOLS", "TODO", "CTX", "ACTIVITY"))
     for s in rows:
         todo = f"{s['todo_done']}/{s['todo_total']}" if s["todo_total"] else "-"
-        print(fmt.format(STATE_ICON.get(s["state"], "?"), s["state"], s["project"][:22], s["profile"],
+        print(fmt.format(STATE_ICON.get(s["state"], "?"), s["state"], (s["name"] or "-")[:22], s["project"][:18], s["profile"],
                          s["account_short"],
                          fmt_dur(s["turn_secs"]), s["tools"], todo, fmt_tok(s["ctx_tokens"]),
                          s["activity"][:80]))
@@ -343,14 +497,21 @@ def main(argv):
             print_table(rows)
     elif cmd == "focus" and args:
         focus(args[0])
+    elif cmd == "kill" and args:
+        kill(args[0])
     elif cmd == "forget" and args:
         forget(args[0])
     elif cmd == "alfred":
         json.dump(alfred(" ".join(args)), sys.stdout)
     elif cmd == "alfred-action" and args:
-        # Alfred passes "forget:<id>" (alt) or "<id>" (enter / cmd)
+        # Alfred passes "forget:<id>"/"kill:<id>" (mods) or "<id>" (enter / cmd)
         a = args[0]
-        forget(a[7:]) if a.startswith("forget:") else focus(a)
+        if a.startswith("forget:"):
+            forget(a[7:])
+        elif a.startswith("kill:"):
+            kill(a[5:])
+        else:
+            focus(a)
     elif cmd in ("-h", "--help", "help"):
         print(__doc__)
     else:
