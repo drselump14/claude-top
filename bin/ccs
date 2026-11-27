@@ -5,7 +5,10 @@ Single source of truth for frontends (claude-top TUI, Alfred workflow, ...).
 Reads per-session state written by ~/.claude/hooks/session-state.sh.
 
 Usage:
-  ccs list [--json] [--all]     sessions, sorted waiting > working > error > done > idle
+  ccs list [--json] [--all] [query]
+                                sessions, sorted waiting > working > error > done > idle;
+                                query keeps sessions whose name, project, state, profile,
+                                account, org, activity or prompt contain every word
   ccs focus <id>                focus the session's kitty pane and raise kitty;
                                 tmux-hosted sessions: the attached pane, or reattach
                                 in a new kitty window when detached
@@ -183,7 +186,21 @@ def _normalize(raw, path, now):
     }
 
 
-def sessions(include_dead=False):
+def haystack(s):
+    return " ".join([s["project"], s["name"] or "", s["state"], s["profile"], s["account"], s["org"],
+                     s["activity"], s["prompt"]]).lower()
+
+
+def matches(s, query):
+    """True when every whitespace-separated word of query occurs in the session's searchable text."""
+    words = (query or "").lower().split()
+    if not words:
+        return True
+    hay = haystack(s)
+    return all(w in hay for w in words)
+
+
+def sessions(include_dead=False, query=""):
     now = time.time()
     out = []
     for p in STATE_DIR.glob("*.json"):
@@ -191,7 +208,7 @@ def sessions(include_dead=False):
             s = _normalize(json.loads(p.read_text()), p, now)
         except (OSError, ValueError):
             continue
-        if s["alive"] or include_dead:
+        if (s["alive"] or include_dead) and matches(s, query):
             out.append(s)
     out.sort(key=lambda s: (STATE_ORDER.get(s["state"], 9), -(s["updated"] or 0)))
     return out
@@ -436,13 +453,10 @@ def state_icon(state):
 
 
 def alfred(query):
-    q = (query or "").lower().strip()
+    q = (query or "").strip()
     items = []
-    for s in sessions():
-        hay = " ".join([s["project"], s["name"] or "", s["state"], s["profile"], s["account"], s["org"],
-                        s["activity"], s["prompt"]]).lower()
-        if q and not all(w in hay for w in q.split()):
-            continue
+    for s in sessions(query=q):
+        hay = haystack(s)
         title_name = s["name"] or s["project"]
         items.append({
             "uid": s["id"],
@@ -489,7 +503,8 @@ def main(argv):
     cmd = argv[0] if argv else "list"
     args = argv[1:]
     if cmd == "list":
-        rows = sessions(include_dead="--all" in args)
+        query = " ".join(a for a in args if not a.startswith("--"))
+        rows = sessions(include_dead="--all" in args, query=query)
         if "--json" in args:
             json.dump(rows, sys.stdout)
             print()

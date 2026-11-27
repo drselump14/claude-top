@@ -69,12 +69,15 @@ claude-top                # live TUI
 claude-top --once         # picker: quit after focusing a session
 ccs list                  # plain table
 ccs list --json [--all]   # data for your own frontend (--all includes dead sessions)
+ccs list [query]          # only sessions matching every word (name, project, state, prompt, ...)
 ccs focus <id-prefix>     # jump to a session's kitty pane
 ccs forget <id-prefix>    # drop a session from the list
 ccs alfred [query]        # Alfred Script Filter JSON
 ```
 
-**TUI keys:** click / enter — focus · wheel / j / k — move · a — show dead sessions · x — forget · q — quit
+**TUI keys:** click / enter — focus · wheel / j / k — move · / — search · a — show dead sessions · x — forget · q — quit
+
+**TUI search:** `/` then type to filter live (all words must match name, project, state, profile, account, activity or prompt). enter focuses the selected match, ↑/↓ move, ctrl-u clears the input, esc stops editing, esc again clears the filter.
 
 **Alfred:** `cls [query]` — filter by project, state, profile, account or prompt. ↩ focus · ⌘ show prompt · ⌥↩ forget.
 

@@ -2,7 +2,7 @@
 """claude-top: live TUI of all running Claude Code sessions (frontend for `ccs`).
 
 All data and actions come from the `ccs` backend:
-  ccs list --json [--all]   ccs focus <id>   ccs forget <id>
+  ccs list --json [--all] [query]   ccs focus <id>   ccs forget <id>
 
 Usage: claude-top [--once]
   --once             quit after focusing a session (picker mode)
@@ -10,9 +10,12 @@ Usage: claude-top [--once]
 Keys / mouse:
   click, enter       focus the session's kitty pane (and quit with --once)
   wheel, j/k, ↑/↓    move          g/G  top/bottom
+  /                  search: type to filter (name, project, state, profile,
+                     account, activity, prompt; all words must match),
+                     enter focuses, esc stops editing, esc again clears
   a                  show/hide dead sessions
   x                  forget selected
-  q/esc              quit
+  q/esc              quit (esc clears an active search first)
 """
 import curses
 import json
@@ -38,8 +41,8 @@ def ccs(*args):
     return r.returncode, r.stdout, r.stderr.strip()
 
 
-def load(show_dead):
-    code, out, err = ccs("list", "--json", *(["--all"] if show_dead else []))
+def load(show_dead, query=""):
+    code, out, err = ccs("list", "--json", *(["--all"] if show_dead else []), *([query] if query.strip() else []))
     if code != 0:
         return [], err or "ccs list failed"
     try:
@@ -70,7 +73,7 @@ def init_colors():
     curses.use_default_colors()
     pairs = {"working": curses.COLOR_YELLOW, "waiting": curses.COLOR_MAGENTA, "done": curses.COLOR_GREEN,
              "error": curses.COLOR_RED, "idle": curses.COLOR_BLUE, "dead": curses.COLOR_RED,
-             "dim": curses.COLOR_WHITE, "head": curses.COLOR_CYAN}
+             "dim": curses.COLOR_WHITE, "head": curses.COLOR_CYAN, "search": curses.COLOR_YELLOW}
     colors = {}
     for i, (k, c) in enumerate(pairs.items(), start=1):
         curses.init_pair(i, c, -1)
@@ -95,7 +98,7 @@ COLS = [("", 2), ("STATE", 8), ("NAME", 22), ("PROJECT", 16), ("PROF", 4), ("ACC
 LIST_Y = 3  # first data row
 
 
-def draw(scr, rows, sel, colors, tick, show_dead, msg, fetched_at):
+def draw(scr, rows, sel, colors, tick, show_dead, msg, fetched_at, query="", editing=False):
     scr.erase()
     h, w = scr.getmaxyx()
     # live-tick the turn timer between backend polls
@@ -106,7 +109,7 @@ def draw(scr, rows, sel, colors, tick, show_dead, msg, fetched_at):
     order = ["waiting", "working", "error", "done", "idle", "dead"]
     summary = "  ".join(f"{LABEL.get(k, k)}:{counts[k]}" for k in order if counts.get(k))
     put(scr, 0, 1, "Claude sessions", colors["head"] | curses.A_BOLD)
-    put(scr, 0, 18, summary or "no sessions", colors["dim"])
+    put(scr, 0, 18, summary or ("no matches" if query else "no sessions"), colors["dim"])
     put(scr, 0, max(18, w - 26), time.strftime("%H:%M:%S") + ("  [all]" if show_dead else ""), colors["dim"])
 
     x = 1
@@ -157,8 +160,18 @@ def draw(scr, rows, sel, colors, tick, show_dead, msg, fetched_at):
             put(scr, y0 + 1 + j, 1, k, colors["dim"])
             put(scr, y0 + 1 + j, 10, v, colors.get(s["state"], 0) if j == 2 else 0)
 
-    help_ = "click/enter focus  wheel/j/k move  a all  x forget  q quit"
+    help_ = "click/enter focus  wheel/j/k move  / search  a all  x forget  q quit"
+    if editing:
+        help_ = "enter focus  ↑/↓ move  ctrl-u clear  esc done"
+    elif query:
+        help_ = "/ edit search  esc clear search  " + help_.replace("/ search  ", "")
     put(scr, h - 1, 1, msg or help_, colors["error"] if msg else colors["dim"])
+
+    # search bar on row 1, between the title and the column headers
+    if editing or query:
+        put(scr, 1, 1, "search ", colors["dim"])
+        put(scr, 1, 8, query + ("█" if editing else ""),
+            colors["search"] | (curses.A_BOLD if editing else 0))
     scr.refresh()
     return top, list_h
 
@@ -178,6 +191,7 @@ def main(scr):
     sel, tick, show_dead = 0, 0, False
     msg, msg_until = "", 0.0
     rows, fetched_at = [], 0.0
+    query, editing = "", False
 
     def flash(text):
         nonlocal msg, msg_until
@@ -193,19 +207,42 @@ def main(scr):
 
     while True:
         if time.time() - fetched_at >= REFRESH:
-            rows, err = load(show_dead)
+            rows, err = load(show_dead, query)
             fetched_at = time.time()
             if err:
                 flash(err)
         sel = min(sel, max(0, len(rows) - 1))
         if msg and time.time() > msg_until:
             msg = ""
-        top, list_h = draw(scr, rows, sel, colors, tick, show_dead, msg, fetched_at)
+        top, list_h = draw(scr, rows, sel, colors, tick, show_dead, msg, fetched_at, query, editing)
         tick += 1
 
         k = scr.getch()
+        if editing:
+            if k == 27:
+                editing = False
+                continue
+            if k in (curses.KEY_BACKSPACE, 127, 8):
+                if not query:
+                    editing = False
+                    continue
+                query, sel, fetched_at = query[:-1], 0, 0
+                continue
+            if k == 21:  # ctrl-u
+                query, sel, fetched_at = "", 0, 0
+                continue
+            if 32 <= k <= 126:
+                query, sel, fetched_at = query + chr(k), 0, 0
+                continue
+            # anything else (arrows, enter, mouse) falls through to normal handling
+        if k == 27 and query:
+            query, sel, fetched_at = "", 0, 0
+            continue
         if k in (ord("q"), 27):
             return
+        if k == ord("/"):
+            editing = True
+            continue
         if k == curses.KEY_MOUSE:
             try:
                 _, _mx, my, _, bstate = curses.getmouse()
