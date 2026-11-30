@@ -10,9 +10,10 @@ Usage: claude-top [--once]
 Keys / mouse:
   click, enter       focus the session's kitty pane (and quit with --once)
   wheel, j/k, ↑/↓    move          g/G  top/bottom
-  /                  search: type to filter (name, project, state, profile,
-                     account, activity, prompt; all words must match),
-                     enter focuses, esc stops editing, esc again clears
+  /                  search (active on open): type to filter (name, project,
+                     state, profile, account, activity, prompt; all words
+                     must match), enter focuses, esc stops editing, esc
+                     again clears
   a                  show/hide dead sessions
   x                  forget selected
   q/esc              quit (esc clears an active search first)
@@ -191,7 +192,7 @@ def main(scr):
     sel, tick, show_dead = 0, 0, False
     msg, msg_until = "", 0.0
     rows, fetched_at = [], 0.0
-    query, editing = "", False
+    query, editing = "", True  # open in search mode
 
     def flash(text):
         nonlocal msg, msg_until

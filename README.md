@@ -77,7 +77,7 @@ ccs alfred [query]        # Alfred Script Filter JSON
 
 **TUI keys:** click / enter — focus · wheel / j / k — move · / — search · a — show dead sessions · x — forget · q — quit
 
-**TUI search:** `/` then type to filter live (all words must match name, project, state, profile, account, activity or prompt). enter focuses the selected match, ↑/↓ move, ctrl-u clears the input, esc stops editing, esc again clears the filter.
+**TUI search:** opens in search mode (or press `/`); type to filter live (all words must match name, project, state, profile, account, activity or prompt). enter focuses the selected match, ↑/↓ move, ctrl-u clears the input, esc stops editing, esc again clears the filter.
 
 **Alfred:** `cls [query]` — filter by project, state, profile, account or prompt. ↩ focus · ⌘ show prompt · ⌥↩ forget.
 
