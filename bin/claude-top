@@ -2,7 +2,7 @@
 """claude-top: live TUI of all running Claude Code sessions (frontend for `ccs`).
 
 All data and actions come from the `ccs` backend:
-  ccs list --json [--all] [query]   ccs focus <id>   ccs forget <id>
+  ccs list --json [--all] [query]   ccs focus <id>   ccs forget <id>   ccs kill <id>
 
 Usage: claude-top [--once]
   --once             quit after focusing a session (picker mode)
@@ -17,6 +17,7 @@ Keys / mouse:
                      again clears
   a                  show/hide dead sessions
   x                  forget selected
+  K                  kill selected (asks y/n; also kills its cwk/cpr tmux session)
   q/esc              quit (esc clears an active search first)
 """
 import curses
@@ -162,7 +163,7 @@ def draw(scr, rows, sel, colors, tick, show_dead, msg, fetched_at, query="", edi
             put(scr, y0 + 1 + j, 1, k, colors["dim"])
             put(scr, y0 + 1 + j, 10, v, colors.get(s["state"], 0) if j == 2 else 0)
 
-    help_ = "click/enter focus  wheel/j/k move  / search  a all  x forget  q quit"
+    help_ = "click/enter focus  wheel/j/k move  / search  a all  x forget  K kill  q quit"
     if editing:
         help_ = "enter focus  ↑/↓ ^n/^p move  ctrl-u clear  esc done"
     elif query:
@@ -276,6 +277,17 @@ def main(scr):
             show_dead, fetched_at = not show_dead, 0
         elif k == ord("x"):
             act("forget")
+            fetched_at = 0
+        elif k == ord("K") and rows:
+            s = rows[sel]
+            label = s.get("name") or s["project"]
+            draw(scr, rows, sel, colors, tick, show_dead, f"kill '{label[:40]}' ({s['id'][:8]})? y/n",
+                 fetched_at, query, editing)
+            scr.timeout(-1)
+            yes = scr.getch() in (ord("y"), ord("Y"))
+            scr.timeout(250)
+            if yes and act("kill"):
+                flash(f"killed {s['id'][:8]}")
             fetched_at = 0
         elif k in (10, 13, curses.KEY_ENTER):
             if act("focus") and ONCE:

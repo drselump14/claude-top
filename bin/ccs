@@ -12,7 +12,8 @@ Usage:
   ccs focus <id>                focus the session's kitty pane and raise kitty;
                                 tmux-hosted sessions: the attached pane, or reattach
                                 in a new kitty window when detached
-  ccs kill <id>                 SIGTERM the session's process, then forget it
+  ccs kill <id>                 SIGTERM the session's process, then forget it;
+                                cwk/cpr tmux sessions (@claude tag): kill the tmux session
   ccs forget <id>               delete a session's state file
   ccs alfred [query]            Alfred Script Filter JSON
   <id> may be any unique prefix of the session id.
@@ -374,10 +375,27 @@ def focus(prefix):
     raise SystemExit("ccs: session not running in kitty; raised kitty only")
 
 
+def _kill_tmux_session(raw):
+    """Kill the tmux session hosting this claude if cwk/cpr created it for it
+    (tagged with the @claude session option). True if killed."""
+    target = _tmux_target(raw)
+    if not target:
+        return False
+    tmux = [_tmux_bin(), "-S", target[0]]
+    r = subprocess.run(tmux + ["display", "-p", "-t", target[1], "#{session_name}\t#{@claude}"],
+                       capture_output=True, text=True)
+    sess, _, tagged = r.stdout.strip().partition("\t")
+    if r.returncode != 0 or not sess or tagged != "1":
+        return False
+    return subprocess.run(tmux + ["kill-session", "-t", f"={sess}"], capture_output=True).returncode == 0
+
+
 def kill(prefix):
     path = find(prefix)
     raw = json.loads(path.read_text())
     pid = raw.get("pid")
+    if pid and _alive(pid) and _kill_tmux_session(raw):
+        pid = None
     if pid and _alive(pid):
         try:
             os.kill(pid, signal.SIGTERM)
