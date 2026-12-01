@@ -10,6 +10,7 @@ Usage: claude-top [--once]
 Keys / mouse:
   click, enter       focus the session's kitty pane (and quit with --once)
   wheel, j/k, ↑/↓    move          g/G  top/bottom
+  ctrl-n/ctrl-p      move (also while searching)
   /                  search (active on open): type to filter (name, project,
                      state, profile, account, activity, prompt; all words
                      must match), enter focuses, esc stops editing, esc
@@ -163,7 +164,7 @@ def draw(scr, rows, sel, colors, tick, show_dead, msg, fetched_at, query="", edi
 
     help_ = "click/enter focus  wheel/j/k move  / search  a all  x forget  q quit"
     if editing:
-        help_ = "enter focus  ↑/↓ move  ctrl-u clear  esc done"
+        help_ = "enter focus  ↑/↓ ^n/^p move  ctrl-u clear  esc done"
     elif query:
         help_ = "/ edit search  esc clear search  " + help_.replace("/ search  ", "")
     put(scr, h - 1, 1, msg or help_, colors["error"] if msg else colors["dim"])
@@ -208,7 +209,13 @@ def main(scr):
 
     while True:
         if time.time() - fetched_at >= REFRESH:
+            # ccs re-sorts by state/recency every poll, so keep the cursor on the
+            # same session id; forced reloads (fetched_at == 0: new query, toggle,
+            # forget) keep the index they set instead
+            keep_id = rows[sel]["id"] if fetched_at and sel < len(rows) else None
             rows, err = load(show_dead, query)
+            if keep_id:
+                sel = next((i for i, s in enumerate(rows) if s["id"] == keep_id), sel)
             fetched_at = time.time()
             if err:
                 flash(err)
@@ -257,9 +264,9 @@ def main(scr):
                 sel = top + my - LIST_Y
                 if act("focus") and ONCE:
                     return
-        elif k in (ord("j"), curses.KEY_DOWN):
+        elif k in (ord("j"), curses.KEY_DOWN, 14):  # 14 = ctrl-n
             sel = min(sel + 1, max(0, len(rows) - 1))
-        elif k in (ord("k"), curses.KEY_UP):
+        elif k in (ord("k"), curses.KEY_UP, 16):  # 16 = ctrl-p
             sel = max(sel - 1, 0)
         elif k == ord("g"):
             sel = 0
