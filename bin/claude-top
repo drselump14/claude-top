@@ -11,10 +11,9 @@ Keys / mouse:
   click, enter       focus the session's kitty pane (and quit with --once)
   wheel, j/k, ↑/↓    move          g/G  top/bottom
   ctrl-n/ctrl-p      move (also while searching)
-  /                  search (active on open): type to filter (name, project,
-                     state, profile, account, activity, prompt; all words
-                     must match), enter focuses, esc stops editing, esc
-                     again clears
+  /                  search: type to filter (name, project, state, profile,
+                     account, activity, prompt; all words must match),
+                     enter focuses, esc stops editing, esc again clears
   a                  show/hide dead sessions
   x                  forget selected
   K                  kill selected (asks y/n; also kills its cwk/cpr tmux session)
@@ -26,6 +25,7 @@ import os
 import shutil
 import subprocess
 import sys
+import textwrap
 import time
 from pathlib import Path
 
@@ -99,6 +99,8 @@ def put(win, y, x, text, attr=0):
 COLS = [("", 2), ("STATE", 8), ("NAME", 22), ("PROJECT", 16), ("PROF", 4), ("ACCT", 4), ("TURN", 7),
         ("TODO", 5), ("CTX", 5), ("ACTIVITY", 0)]
 LIST_Y = 3  # first data row
+PANEL_NOW_MAX = 6  # max wrapped lines for activity in the detail panel
+PANEL_PROMPT_MAX = 3
 
 
 def draw(scr, rows, sel, colors, tick, show_dead, msg, fetched_at, query="", editing=False):
@@ -120,7 +122,34 @@ def draw(scr, rows, sel, colors, tick, show_dead, msg, fetched_at, query="", edi
         put(scr, 2, x, name, colors["dim"] | curses.A_BOLD)
         x += width + 1 if width else 0
 
-    list_h = max(1, h - 12)
+    # detail panel for the selected row; prompt and activity wrap over several lines
+    panel = []  # (label, text, attr)
+    if rows:
+        s = rows[sel]
+        now_line = (f"todo: {s['todo_current']}  |  " if s.get("todo_current") else "") + (s.get("activity") or "-")
+        tw = max(10, w - 11)
+        spare = max(0, h - 3 - LIST_Y - 5 - 5)  # rows beyond 5 list rows + 5 one-line fields
+        now_max = 1 + min(PANEL_NOW_MAX - 1, spare)
+        prompt_max = 1 + min(PANEL_PROMPT_MAX - 1, max(0, spare - (now_max - 1)))
+
+        def wrapped(text, n):
+            out = textwrap.wrap(text, tw) or [""]
+            if len(out) > n:
+                out = out[:n]
+                out[-1] = out[-1][:tw - 1] + "…"
+            return out
+
+        panel.append(("account ", f"{s.get('account', '?')}  ·  {s.get('org') or '-'}  ({s['profile']})", 0))
+        for j, t in enumerate(wrapped(s.get("prompt") or "-", prompt_max)):
+            panel.append(("prompt  " if j == 0 else "", t, 0))
+        for j, t in enumerate(wrapped(now_line, now_max)):
+            panel.append(("now     " if j == 0 else "", t, colors.get(s["state"], 0)))
+        panel.append(("cwd     ", s.get("cwd", ""), 0))
+        panel.append(("session ", f"{s['id']}  pid {s.get('pid')}  kitty pane {s.get('kitty_window_id') or '-'}"
+                                  f"  updated {fmt_dur((s.get('updated_ago') or 0) + drift)} ago", 0))
+    sep_y = h - 3 - len(panel) if panel else h - 8
+
+    list_h = max(1, sep_y - LIST_Y)
     top = max(0, sel - list_h + 1)
     for row, s in enumerate(rows[top:top + list_h]):
         i, y, st = top + row, LIST_Y + row, s["state"]
@@ -146,22 +175,11 @@ def draw(scr, rows, sel, colors, tick, show_dead, msg, fetched_at, query="", edi
             else:
                 put(scr, y, x, val, attr)
 
-    if rows:
-        s = rows[sel]
-        y0 = h - 8
-        put(scr, y0, 0, "─" * (w - 1), colors["dim"])
-        now_line = (f"todo: {s['todo_current']}  |  " if s.get("todo_current") else "") + (s.get("activity") or "-")
-        lines = [
-            ("account ", f"{s.get('account', '?')}  ·  {s.get('org') or '-'}  ({s['profile']})"),
-            ("prompt  ", s.get("prompt") or "-"),
-            ("now     ", now_line),
-            ("cwd     ", s.get("cwd", "")),
-            ("session ", f"{s['id']}  pid {s.get('pid')}  kitty pane {s.get('kitty_window_id') or '-'}"
-                         f"  updated {fmt_dur((s.get('updated_ago') or 0) + drift)} ago"),
-        ]
-        for j, (k, v) in enumerate(lines):
-            put(scr, y0 + 1 + j, 1, k, colors["dim"])
-            put(scr, y0 + 1 + j, 10, v, colors.get(s["state"], 0) if j == 2 else 0)
+    if panel:
+        put(scr, sep_y, 0, "─" * (w - 1), colors["dim"])
+        for j, (k, v, attr) in enumerate(panel):
+            put(scr, sep_y + 1 + j, 1, k, colors["dim"])
+            put(scr, sep_y + 1 + j, 10, v, attr)
 
     help_ = "click/enter focus  wheel/j/k move  / search  a all  x forget  K kill  q quit"
     if editing:
@@ -194,7 +212,7 @@ def main(scr):
     sel, tick, show_dead = 0, 0, False
     msg, msg_until = "", 0.0
     rows, fetched_at = [], 0.0
-    query, editing = "", True  # open in search mode
+    query, editing = "", False
 
     def flash(text):
         nonlocal msg, msg_until

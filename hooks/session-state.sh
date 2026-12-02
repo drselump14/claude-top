@@ -43,11 +43,11 @@ jq -n \
     ($in.tool_name // "?") as $t
     | ($in.tool_input // {}) as $i
     | ($t | sub("^mcp__[^_]+(_[^_]+)*__"; "")) as $short
-    | if   $t == "Bash" then "Bash: " + ($i.command // "" | clip(70))
+    | if   $t == "Bash" then "Bash: " + ($i.command // "" | clip(400))
       elif ($t | test("^(Edit|Write|Read|NotebookEdit)$")) then $t + ": " + ($i.file_path // $i.notebook_path // "" | split("/") | last)
-      elif ($t | test("^(Grep|Glob)$")) then $t + ": " + ($i.pattern // "" | clip(50))
-      elif ($t | test("^(Agent|Task)$")) then "Agent: " + ($i.description // $i.prompt // "" | clip(60))
-      elif $t == "WebFetch" then "Fetch: " + ($i.url // "" | clip(60))
+      elif ($t | test("^(Grep|Glob)$")) then $t + ": " + ($i.pattern // "" | clip(200))
+      elif ($t | test("^(Agent|Task)$")) then "Agent: " + ($i.description // $i.prompt // "" | clip(300))
+      elif $t == "WebFetch" then "Fetch: " + ($i.url // "" | clip(300))
       elif $t == "Skill" then "Skill: " + ($i.skill // "")
       else $short
       end;
@@ -88,13 +88,13 @@ jq -n \
         or (($in.message // "") | test("waiting for your input"; "i"))) as $idle
       | if $idle then
           (if ($s.state // "") == "" or $s.state == "waiting" then $s + {state: "idle"} else $s end)
-        else $s + {state: "waiting", activity: ($in.message // "needs input" | clip(80))}
+        else $s + {state: "waiting", activity: ($in.message // "needs input" | clip(400))}
         end
     elif $ev == "Stop" then
       $s + {state: "done", turn_end: $ts,
-            activity: ($in.last_assistant_message // "done" | clip(120))}
+            activity: ($in.last_assistant_message // "done" | clip(600))}
     elif $ev == "StopFailure" then
-      $s + {state: "error", turn_end: $ts, activity: ($in.error // $in.reason // "API error" | clip(80))}
+      $s + {state: "error", turn_end: $ts, activity: ($in.error // $in.reason // "API error" | clip(400))}
     elif $ev == "SubagentStart" then
       $s + {subagents: (($s.subagents // 0) + 1)}
     elif $ev == "SubagentStop" then
